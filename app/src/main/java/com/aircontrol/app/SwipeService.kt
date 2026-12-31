@@ -14,14 +14,17 @@ class SwipeService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
-    fun swipeUp() {
+    private fun swipe(fromY: Float, toY: Float) {
         val m = resources.displayMetrics
         val x = m.widthPixels / 2f
         val p = Path()
-        p.moveTo(x, m.heightPixels * 0.75f)
-        p.lineTo(x, m.heightPixels * 0.25f)
+        p.moveTo(x, m.heightPixels * fromY)
+        p.lineTo(x, m.heightPixels * toY)
         val g = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(p, 0, 250)).build()
         dispatchGesture(g, null, null)
     }
+
+    fun swipeUp() = swipe(0.75f, 0.25f)
+    fun swipeDown() = swipe(0.25f, 0.75f)
 }

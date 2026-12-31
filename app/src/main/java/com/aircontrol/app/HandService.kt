@@ -32,6 +32,7 @@ import java.util.concurrent.Executors
 import kotlin.math.hypot
 
 class HandService : LifecycleService() {
+    companion object { var running = false }
     private val executor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var landmarker: HandLandmarker? = null
@@ -56,6 +57,7 @@ class HandService : LifecycleService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        running = true
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(NotificationChannel("hand", "Hand control", NotificationManager.IMPORTANCE_LOW))
         val n = Notification.Builder(this, "hand")
@@ -245,6 +247,7 @@ class HandService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        running = false
         val v = dot
         if (v != null) {
             try { wm.removeView(v) } catch (e: Exception) {}

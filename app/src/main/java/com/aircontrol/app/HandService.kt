@@ -45,6 +45,7 @@ class HandService : LifecycleService() {
 
     private var lastRun = 0L
     private var lastFire = 0L
+    private var lastDir = 0
     private var lastAction = 0L
     private var lastTap = 0L
     private var holdId = 0
@@ -191,16 +192,16 @@ class HandService : LifecycleService() {
                 return
             }
             val l = hands[0]
-            val i = l[8].y() < l[6].y()
-            val mid = l[12].y() < l[10].y()
-            val r = l[16].y() < l[14].y()
-            val p = l[20].y() < l[18].y()
+            val i = dist(l[8], l[0]) > dist(l[6], l[0]) * 1.15f
+            val mid = dist(l[12], l[0]) > dist(l[10], l[0]) * 1.15f
+            val r = dist(l[16], l[0]) > dist(l[14], l[0]) * 1.15f
+            val p = dist(l[20], l[0]) > dist(l[18], l[0]) * 1.15f
             val size = dist(l[0], l[9])
             val pinch = dist(l[4], l[8]) < 0.3f * size
             val id = classify(l, i, mid, r, p, pinch)
 
             holdGesture(id, now)
-            if (!pointerMode && id == 1) palmMotion(l[9].y(), now) else hist.clear()
+            if (!pointerMode && id == 1) palmMotion(l[9].y(), now) else if (pointerMode || id != 0) hist.clear()
             if (pointerMode) pointer(l, id, size, pinch, now)
         } catch (e: Exception) {
         } finally {
@@ -213,8 +214,8 @@ class HandService : LifecycleService() {
         if (i && mid && r && p) return 1
         if (i && mid && r && !p) return 2
         if (i && p && !mid && !r) return 5
-        if (!i && !mid && !r && !p && !pinch) {
-            return if (l[4].y() > l[0].y() + 0.03f) 4 else 3
+        if (!i && !mid && !r && !p && !(pinch && dist(l[8], l[0]) > dist(l[0], l[9]) * 1.1f)) {
+            return if (l[4].y() - l[2].y() > 0.4f * dist(l[0], l[9])) 4 else 3
         }
         return 0
     }
@@ -242,16 +243,18 @@ class HandService : LifecycleService() {
 
     private fun palmMotion(y: Float, now: Long) {
         hist.add(Pair(now, y))
-        while (hist.size > 0 && now - hist[0].first > 350) hist.removeAt(0)
-        if (hist.size < 3) return
+        while (hist.size > 0 && now - hist[0].first > 600) hist.removeAt(0)
+        if (hist.size < 2) return
         if (now - lastFire < 1200) return
         val d = y - hist[0].second
-        if (d < -0.22f) {
+        if (d < -0.12f && (lastDir != 1 || now - lastFire > 2000)) {
+            lastDir = -1
             lastFire = now
             hist.clear()
             SwipeService.inst?.swipeUp()
             toast("ऊपर")
-        } else if (d > 0.22f) {
+        } else if (d > 0.12f && (lastDir != -1 || now - lastFire > 2000)) {
+            lastDir = 1
             lastFire = now
             hist.clear()
             SwipeService.inst?.swipeDown()

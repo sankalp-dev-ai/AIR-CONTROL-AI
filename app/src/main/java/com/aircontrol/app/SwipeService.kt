@@ -27,4 +27,12 @@ class SwipeService : AccessibilityService() {
 
     fun swipeUp() = swipe(0.75f, 0.25f)
     fun swipeDown() = swipe(0.25f, 0.75f)
+
+    fun tap(x: Float, y: Float) {
+        val p = Path()
+        p.moveTo(x, y)
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, 60)).build()
+        dispatchGesture(g, null, null)
+    }
 }

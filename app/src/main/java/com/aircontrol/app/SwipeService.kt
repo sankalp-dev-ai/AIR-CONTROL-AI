@@ -35,4 +35,7 @@ class SwipeService : AccessibilityService() {
             .addStroke(GestureDescription.StrokeDescription(p, 0, 60)).build()
         dispatchGesture(g, null, null)
     }
+
+    fun back() { performGlobalAction(GLOBAL_ACTION_BACK) }
+    fun home() { performGlobalAction(GLOBAL_ACTION_HOME) }
 }

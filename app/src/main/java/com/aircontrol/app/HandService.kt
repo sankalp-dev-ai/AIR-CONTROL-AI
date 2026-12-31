@@ -17,6 +17,7 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -33,6 +34,7 @@ import kotlin.math.hypot
 
 class HandService : LifecycleService() {
     companion object { var running = false }
+
     private val executor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var landmarker: HandLandmarker? = null
@@ -43,17 +45,18 @@ class HandService : LifecycleService() {
 
     private var lastRun = 0L
     private var lastFire = 0L
-    private var lastToggle = 0L
+    private var lastAction = 0L
     private var lastTap = 0L
-    private var palmStart = 0L
-    private var seen = 0
-    private var lastGesture = 0
+    private var holdId = 0
+    private var holdStart = 0L
+    private var fireDone = false
     private var pointerMode = false
     private var wasPinch = false
     private var sw = 0f
     private var sh = 0f
     private var px = 0f
     private var py = 0f
+    private val hist = ArrayList<Pair<Long, Float>>()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
@@ -88,9 +91,13 @@ class HandService : LifecycleService() {
         return START_NOT_STICKY
     }
 
+    private fun toast(msg: String) {
+        main.post { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+    }
+
     private fun createDot() {
+        wm = getSystemService(WINDOW_SERVICE) as WindowManager
         try {
-            wm = getSystemService(WINDOW_SERVICE) as WindowManager
             val v = View(this)
             val bg = GradientDrawable()
             bg.shape = GradientDrawable.OVAL
@@ -117,10 +124,10 @@ class HandService : LifecycleService() {
 
     private fun setMode(on: Boolean) {
         pointerMode = on
-        seen = 0
-        lastGesture = 0
         wasPinch = false
+        hist.clear()
         main.post { dot?.visibility = if (on) View.VISIBLE else View.GONE }
+        toast(if (on) "पॉइंटर मोड" else "स्क्रॉल मोड")
     }
 
     private fun moveDot(x: Float, y: Float) {
@@ -147,6 +154,7 @@ class HandService : LifecycleService() {
         future.addListener({
             val provider = future.get()
             val analysis = ImageAnalysis.Builder()
+                .setTargetResolution(android.util.Size(480, 640))
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                 .build()
@@ -160,11 +168,17 @@ class HandService : LifecycleService() {
         return hypot(a.x() - b.x(), a.y() - b.y())
     }
 
+    private fun resetAll() {
+        hist.clear()
+        holdId = 0
+        fireDone = false
+        wasPinch = false
+    }
+
     private fun analyze(proxy: ImageProxy) {
         try {
             val now = SystemClock.uptimeMillis()
-            val gap = if (pointerMode) 40 else 100
-            if (now - lastRun < gap) return
+            if (now - lastRun < 50) return
             lastRun = now
             val raw = proxy.toBitmap()
             val m = Matrix()
@@ -173,10 +187,7 @@ class HandService : LifecycleService() {
             val result = landmarker?.detectForVideo(BitmapImageBuilder(bmp).build(), now)
             val hands = result?.landmarks()
             if (hands == null || hands.isEmpty()) {
-                seen = 0
-                lastGesture = 0
-                palmStart = 0
-                wasPinch = false
+                resetAll()
                 return
             }
             val l = hands[0]
@@ -184,33 +195,74 @@ class HandService : LifecycleService() {
             val mid = l[12].y() < l[10].y()
             val r = l[16].y() < l[14].y()
             val p = l[20].y() < l[18].y()
-            val palm = i && mid && r && p
+            val size = dist(l[0], l[9])
+            val pinch = dist(l[4], l[8]) < 0.3f * size
+            val id = classify(l, i, mid, r, p, pinch)
 
-            if (palm) {
-                if (palmStart == 0L) palmStart = now
-                if (now - palmStart > 1000 && now - lastToggle > 2000) {
-                    lastToggle = now
-                    palmStart = 0
-                    setMode(!pointerMode)
-                    return
-                }
-            } else {
-                palmStart = 0
-            }
-
-            if (pointerMode) pointer(l, palm, now) else scroll(i, mid, r, p, now)
+            holdGesture(id, now)
+            if (!pointerMode && id == 1) palmMotion(l[9].y(), now) else hist.clear()
+            if (pointerMode) pointer(l, id, size, pinch, now)
         } catch (e: Exception) {
         } finally {
             proxy.close()
         }
     }
 
-    private fun pointer(l: List<NormalizedLandmark>, palm: Boolean, now: Long) {
-        if (palm) return
-        val size = dist(l[0], l[9])
-        val pinch = dist(l[4], l[8]) < 0.3f * size
+    // 0 none, 1 palm, 2 three fingers, 3 fist, 4 thumb down, 5 rock
+    private fun classify(l: List<NormalizedLandmark>, i: Boolean, mid: Boolean, r: Boolean, p: Boolean, pinch: Boolean): Int {
+        if (i && mid && r && p) return 1
+        if (i && mid && r && !p) return 2
+        if (i && p && !mid && !r) return 5
+        if (!i && !mid && !r && !p && !pinch) {
+            return if (l[4].y() > l[0].y() + 0.03f) 4 else 3
+        }
+        return 0
+    }
+
+    private fun holdGesture(id: Int, now: Long) {
+        if (id != holdId) {
+            holdId = id
+            holdStart = now
+            fireDone = false
+            return
+        }
+        if (id == 0 || id == 1 || fireDone) return
+        val need = if (id == 2) 500 else 1000
+        if (now - holdStart >= need && now - lastAction > 1500) {
+            fireDone = true
+            lastAction = now
+            when (id) {
+                2 -> { SwipeService.inst?.tap(sw / 2f, sh / 2f); toast("पॉज़ / प्ले") }
+                3 -> setMode(!pointerMode)
+                4 -> { SwipeService.inst?.back(); toast("बैक") }
+                5 -> { SwipeService.inst?.home(); toast("होम") }
+            }
+        }
+    }
+
+    private fun palmMotion(y: Float, now: Long) {
+        hist.add(Pair(now, y))
+        while (hist.size > 0 && now - hist[0].first > 350) hist.removeAt(0)
+        if (hist.size < 3) return
+        if (now - lastFire < 1200) return
+        val d = y - hist[0].second
+        if (d < -0.22f) {
+            lastFire = now
+            hist.clear()
+            SwipeService.inst?.swipeUp()
+            toast("ऊपर")
+        } else if (d > 0.22f) {
+            lastFire = now
+            hist.clear()
+            SwipeService.inst?.swipeDown()
+            toast("नीचे")
+        }
+    }
+
+    private fun pointer(l: List<NormalizedLandmark>, id: Int, size: Float, pinch: Boolean, now: Long) {
+        if (id != 0) return
         if (pinch) {
-            if (!wasPinch && now - lastTap > 800) {
+            if (!wasPinch && now - lastTap > 600) {
                 lastTap = now
                 SwipeService.inst?.tap(px, py)
                 flash()
@@ -219,31 +271,16 @@ class HandService : LifecycleService() {
             return
         }
         wasPinch = false
-        val nx = ((1f - l[8].x()) - 0.2f) / 0.6f
-        val ny = (l[8].y() - 0.15f) / 0.6f
+        val nx = ((1f - l[8].x()) - 0.1f) / 0.8f
+        val ny = (l[8].y() - 0.1f) / 0.8f
         val tx = nx.coerceIn(0f, 1f) * sw
         val ty = ny.coerceIn(0f, 1f) * sh
-        px += (tx - px) * 0.4f
-        py += (ty - py) * 0.4f
+        val d = hypot(tx - px, ty - py)
+        if (d < 8f) return
+        val a = (d / (0.25f * sw)).coerceIn(0.15f, 0.9f)
+        px += (tx - px) * a
+        py += (ty - py) * a
         moveDot(px, py)
-    }
-
-    private fun scroll(i: Boolean, mid: Boolean, r: Boolean, p: Boolean, now: Long) {
-        var g = 0
-        if (i && !mid && !r && !p) g = 1
-        else if (i && mid && !r && !p) g = 2
-        handle(g, now)
-    }
-
-    private fun handle(g: Int, now: Long) {
-        if (g == 0) { seen = 0; lastGesture = 0; return }
-        if (g == lastGesture) seen++ else { seen = 1; lastGesture = g }
-        if (seen >= 3 && now - lastFire > 1500) {
-            lastFire = now
-            seen = 0
-            if (g == 1) SwipeService.inst?.swipeUp()
-            if (g == 2) SwipeService.inst?.swipeDown()
-        }
     }
 
     override fun onDestroy() {
